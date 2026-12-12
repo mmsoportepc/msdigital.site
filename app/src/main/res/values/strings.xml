@@ -1,0 +1,108 @@
+<resources>
+    <string name="app_name">Linklive</string>
+
+    <!-- Status bar & controls -->
+    <string name="status_gps_full">Protegido</string>
+    <string name="status_gps_foreground_only">GPS parcial</string>
+    <string name="status_gps_missing">Sin GPS</string>
+    <string name="status_offline">Sin internet</string>
+    <string name="action_close">Cerrar</string>
+    <string name="action_open_settings">Abrir ajustes del teléfono</string>
+    <string name="action_battery_settings">Ajustes de batería</string>
+
+    <!-- Onboarding / Permissions screen -->
+    <string name="welcome_badge">Acompañamiento seguro</string>
+    <string name="welcome_title">Bienvenido a Linklive</string>
+    <string name="welcome_subtitle">Para cuidarte mejor, detectar caídas y mantener tu sesión abierta, activa estos permisos sencillos.</string>
+
+    <string name="perm_location_title">1. Ubicación GPS</string>
+    <string name="perm_location_desc">Permite conocer tu ubicación actual y enviarla en caso de emergencia.</string>
+    <string name="perm_location_button">Activar ubicación</string>
+
+    <string name="perm_background_title">2. Ubicación en segundo plano</string>
+    <string name="perm_background_desc">Linklive recopila datos de ubicación para mantener el seguimiento y enviar tu posición en caso de caída incluso cuando la app está cerrada o la pantalla apagada.</string>
+    <string name="perm_background_hint">En la siguiente pantalla, elige la opción «Permitir todo el tiempo».</string>
+    <string name="perm_background_button">Permitir todo el tiempo</string>
+
+    <string name="perm_sensors_title">3. Sensores de movimiento</string>
+    <string name="perm_sensors_desc">Permite leer los sensores del teléfono para detectar posibles caídas automáticamente.</string>
+    <string name="perm_sensors_button">Activar sensores</string>
+
+    <string name="perm_notifications_title">4. Avisos y alertas</string>
+    <string name="perm_notifications_desc">Muestra el aviso fijo de protección y alerta en pantalla si se detecta una caída.</string>
+    <string name="perm_notifications_button">Activar avisos</string>
+
+    <string name="perm_battery_title">5. Batería sin restricciones</string>
+    <string name="perm_battery_desc">Evita que Android apague la detección de caídas o tu sesión cuando la pantalla está bloqueada.</string>
+    <string name="perm_battery_hint">Busca «Linklive» en la lista y selecciona «Sin restricciones».</string>
+    <string name="perm_battery_button">Quitar restricción de batería</string>
+
+    <string name="perm_status_active">Activado</string>
+    <string name="perm_status_pending">Pendiente</string>
+    <string name="perm_status_requires_location">Activa primero la ubicación</string>
+
+    <string name="action_enter_linklive">Abrir Linklive</string>
+    <string name="action_continue_anyway">Entrar ahora y configurar después</string>
+
+    <!-- Prominent disclosure dialog for background location -->
+    <string name="disclosure_bg_title">Ubicación en segundo plano</string>
+    <string name="disclosure_bg_body">Linklive recopila datos de ubicación para compartir tu posición con tus contactos autorizados y enviarla automáticamente si detecta una caída, incluso cuando la aplicación esté cerrada o la pantalla apagada.\n\nAl pulsar «Continuar», se abrirán los ajustes: selecciona «Permitir todo el tiempo».</string>
+    <string name="disclosure_bg_confirm">Continuar</string>
+    <string name="disclosure_bg_cancel">Ahora no</string>
+
+    <!-- Permissions modal / management sheet -->
+    <string name="sheet_permissions_title">Estado de seguridad y GPS</string>
+    <string name="sheet_permissions_subtitle">Revisa que todo esté en verde para mantener activa la detección de caídas y el GPS.</string>
+    <string name="sheet_session_title">Protección en segundo plano</string>
+    <string name="sheet_session_active">Linklive protegiendo tu seguridad (GPS y caídas activos)</string>
+    <string name="sheet_session_inactive">Activa los permisos para iniciar la protección continua</string>
+    <string name="sheet_fall_detection_title">Detección automática de caídas</string>
+    <string name="sheet_fall_detection_desc">Vigila el acelerómetro con doble verificación (caída libre e impacto) incluso con la pantalla apagada.</string>
+    <string name="sheet_sos_button">Pedir ayuda ahora (SOS)</string>
+    <string name="sheet_keep_screen_title">Mantener pantalla encendida</string>
+    <string name="sheet_keep_screen_desc">Evita que la pantalla se apague mientras miras Linklive.</string>
+    <string name="sheet_gps_disabled_banner">El GPS del teléfono está apagado. Tócalo para encenderlo.</string>
+    <string name="action_enable_gps">Encender GPS</string>
+
+    <!-- Fall alert 15-second confirmation screen -->
+    <string name="fall_alert_badge">POSIBLE CAÍDA DETECTADA</string>
+    <string name="fall_alert_question">¿Estás bien?</string>
+    <string name="fall_alert_countdown_desc">Enviaremos una alerta de ayuda automática en %1$d segundos si no respondes.</string>
+    <string name="fall_alert_im_ok_button">SÍ, ESTOY BIEN</string>
+    <string name="fall_alert_sos_button">SOS — NECESITO AYUDA</string>
+    <string name="fall_alert_sending_title">Enviando alerta de emergencia…</string>
+    <string name="fall_alert_sending_desc">Estamos enviando tu ubicación actual a Linklive para avisar a tus contactos.</string>
+    <string name="fall_alert_sent_title">¡Alerta enviada!</string>
+    <string name="fall_alert_sent_desc">Linklive recibió la alerta de emergencia y tu ubicación. La ayuda está en camino.</string>
+    <string name="fall_alert_error_title">No se pudo enviar la alerta</string>
+    <string name="fall_alert_error_desc">Revisa tu señal o toca el botón para reintentar el envío de inmediato.</string>
+    <string name="fall_alert_retry_sos">Reintentar envío SOS</string>
+    <string name="fall_alert_done_button">Volver a Linklive</string>
+    <string name="fall_alert_default_message_auto">Posible caída detectada automáticamente por Linklive (sin respuesta en 15s).</string>
+    <string name="fall_alert_default_message_sos">Alerta SOS activada manualmente por el adulto mayor desde Linklive.</string>
+
+    <!-- Loading & Error states -->
+    <string name="loading_linklive">Cargando Linklive…</string>
+    <string name="error_no_connection_title">No hay conexión a internet</string>
+    <string name="error_no_connection_body">Revisa tu señal de Wi‑Fi o datos móviles. Cuando vuelva la señal, Linklive cargará automáticamente.</string>
+    <string name="error_page_title">No se pudo cargar Linklive</string>
+    <string name="error_page_body">Ocurrió un problema temporal al conectar con el servidor. Toca el botón grande para intentar de nuevo.</string>
+    <string name="action_retry">Intentar de nuevo</string>
+
+    <!-- Foreground service & emergency alert notifications -->
+    <string name="notif_channel_name">Protección de seguridad Linklive</string>
+    <string name="notif_channel_desc">Mantiene activa la detección de caídas, tu sesión y el GPS en segundo plano.</string>
+    <string name="notif_service_title">Linklive protegiendo tu seguridad</string>
+    <string name="notif_service_text_full">Detección de caídas, sesión y GPS activos en segundo plano.</string>
+    <string name="notif_service_text_foreground">Detección de caídas y protección activa.</string>
+    <string name="notif_fall_channel_name">Alertas de caída y emergencia</string>
+    <string name="notif_fall_channel_desc">Avisos urgentes cuando Linklive detecta una posible caída.</string>
+    <string name="notif_fall_title">¿Estás bien? Posible caída detectada</string>
+    <string name="notif_fall_text">Toca aquí para responder en 15 segundos antes de enviar la alerta SOS.</string>
+
+    <!-- Content descriptions -->
+    <string name="cd_welcome_illustration">Ilustración de ubicación protegida de Linklive</string>
+    <string name="cd_reload_page">Recargar página de Linklive</string>
+    <string name="cd_open_permissions">Ver y configurar permisos de Linklive</string>
+    <string name="cd_status_indicator">Estado del GPS y protección contra caídas</string>
+</resources>

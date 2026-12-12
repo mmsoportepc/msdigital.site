@@ -1,0 +1,6 @@
+{
+  "name": "Linklive",
+  "description": "Aplicación contenedora sencilla y accesible para adultos mayores que abre Linklive con GPS en primer y segundo plano y sesión siempre activa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
