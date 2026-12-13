@@ -107,7 +107,7 @@ fun LinkliveWebScreen(
     onRequestReload: () -> Unit,
     onOpenPermissions: () -> Unit,
     onRequestLocationPermissionFromWeb: () -> Unit,
-    onAuthTokenCaptured: (String) -> Unit,
+    onSessionCaptured: (userId: String?, token: String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -229,13 +229,27 @@ fun LinkliveWebScreen(
                             javaScriptCanOpenWindowsAutomatically = false
                         }
 
-                        // JS bridge allowing adulto.php to share auth token directly with native safety service
+                        // JS bridge allowing adulto.php to share usuario_id & auth token directly with native services
                         addJavascriptInterface(
                             object {
                                 @JavascriptInterface
                                 fun setAuthToken(token: String?) {
                                     if (!token.isNullOrBlank()) {
-                                        onAuthTokenCaptured(token)
+                                        onSessionCaptured(null, token)
+                                    }
+                                }
+
+                                @JavascriptInterface
+                                fun setUserId(userId: String?) {
+                                    if (!userId.isNullOrBlank()) {
+                                        onSessionCaptured(userId, null)
+                                    }
+                                }
+
+                                @JavascriptInterface
+                                fun setSession(userId: String?, token: String?) {
+                                    if (!userId.isNullOrBlank() || !token.isNullOrBlank()) {
+                                        onSessionCaptured(userId, token)
                                     }
                                 }
                             },
@@ -258,14 +272,23 @@ fun LinkliveWebScreen(
                                 canGoBack = view?.canGoBack() == true
                                 hasFinishedFirstLoad = true
                                 runCatching { CookieManager.getInstance().flush() }
-                                // Sync any auth token stored by adulto.php in localStorage/sessionStorage
-                                view?.evaluateJavascript(TOKEN_SYNC_JS) { rawResult ->
-                                    val cleaned = rawResult
+                                // Sync usuario_id and token stored by adulto.php in storage, globals, URL, or DOM
+                                view?.evaluateJavascript(SESSION_SYNC_JS) { rawResult ->
+                                    val unescaped = rawResult
                                         ?.trim()
                                         ?.removeSurrounding("\"")
+                                        ?.replace("\\\"", "\"")
+                                        ?.replace("\\\\", "\\")
                                         ?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
-                                    if (!cleaned.isNullOrBlank()) {
-                                        onAuthTokenCaptured(cleaned)
+                                    if (!unescaped.isNullOrBlank()) {
+                                        runCatching {
+                                            val obj = org.json.JSONObject(unescaped)
+                                            val userId = obj.optString("userId", "").takeIf { it.isNotBlank() }
+                                            val token = obj.optString("token", "").takeIf { it.isNotBlank() }
+                                            if (userId != null || token != null) {
+                                                onSessionCaptured(userId, token)
+                                            }
+                                        }
                                     }
                                 }
                                 onPageFinished()
@@ -649,17 +672,53 @@ private data class Quadruple<A, B, C, D>(
     val fourth: D
 )
 
-private const val TOKEN_SYNC_JS = """
+private const val SESSION_SYNC_JS = """
 (function() {
-  try {
-    var keys = ['token', 'auth_token', 'user_token', 'linklive_token', 'session_token', 'jwt', 'api_token'];
+  function readFromStorages(keys) {
     for (var i = 0; i < keys.length; i++) {
-      var v = window.localStorage && window.localStorage.getItem(keys[i]);
-      if (v) return v;
-      var s = window.sessionStorage && window.sessionStorage.getItem(keys[i]);
-      if (s) return s;
+      var k = keys[i];
+      var v = window.localStorage && window.localStorage.getItem(k);
+      if (v) return String(v);
+      var s = window.sessionStorage && window.sessionStorage.getItem(k);
+      if (s) return String(s);
     }
+    return '';
+  }
+  function readCookie(keys) {
+    var parts = (document.cookie || '').split(';');
+    for (var i = 0; i < parts.length; i++) {
+      var idx = parts[i].indexOf('=');
+      if (idx <= 0) continue;
+      var name = parts[i].slice(0, idx).trim();
+      var val = parts[i].slice(idx + 1).trim();
+      if (keys.indexOf(name) !== -1 && val) return decodeURIComponent(val);
+    }
+    return '';
+  }
+  try {
+    var tokenKeys = ['token', 'auth_token', 'user_token', 'linklive_token', 'session_token', 'jwt', 'api_token'];
+    var userKeys = ['usuario_id', 'user_id', 'id_usuario', 'adulto_id', 'uid'];
+    var token = readFromStorages(tokenKeys) || readCookie(tokenKeys);
+    var userId = readFromStorages(userKeys) || readCookie(userKeys);
+    if (!userId) {
+      for (var j = 0; j < userKeys.length; j++) {
+        var g = window[userKeys[j]];
+        if (g !== undefined && g !== null && String(g) !== '') { userId = String(g); break; }
+      }
+    }
+    if (!userId && window.location && window.location.search) {
+      var params = new URLSearchParams(window.location.search);
+      for (var m = 0; m < userKeys.length; m++) {
+        var p = params.get(userKeys[m]);
+        if (p) { userId = p; break; }
+      }
+    }
+    if (!userId && document && document.querySelector) {
+      var el = document.querySelector('[data-usuario-id], [data-user-id]');
+      if (el) userId = el.getAttribute('data-usuario-id') || el.getAttribute('data-user-id') || '';
+    }
+    return JSON.stringify({ userId: userId || '', token: token || '' });
   } catch (e) {}
-  return '';
+  return '{}';
 })();
 """

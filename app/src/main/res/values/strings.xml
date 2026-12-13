@@ -53,11 +53,19 @@
     <!-- Permissions modal / management sheet -->
     <string name="sheet_permissions_title">Estado de seguridad y GPS</string>
     <string name="sheet_permissions_subtitle">Revisa que todo esté en verde para mantener activa la detección de caídas y el GPS.</string>
-    <string name="sheet_session_title">Protección en segundo plano</string>
-    <string name="sheet_session_active">Linklive protegiendo tu seguridad (GPS y caídas activos)</string>
-    <string name="sheet_session_inactive">Activa los permisos para iniciar la protección continua</string>
+    <string name="sheet_session_title">Ubicación GPS nativa en segundo plano</string>
+    <string name="sheet_session_active">Linklive está protegiendo tu ubicación (cada 5 min o al desplazarte)</string>
+    <string name="sheet_session_inactive">Activa el permiso de ubicación para iniciar el rastreo nativo</string>
+    <string name="sheet_location_last_sync">Último envío al servidor: %1$s</string>
+    <string name="sheet_location_pending_queue">Ubicaciones pendientes por falta de señal: %1$d</string>
     <string name="sheet_fall_detection_title">Detección automática de caídas</string>
-    <string name="sheet_fall_detection_desc">Vigila el acelerómetro con doble verificación (caída libre e impacto) incluso con la pantalla apagada.</string>
+    <string name="sheet_fall_detection_desc">Vigila el acelerómetro: caída libre (≥250 ms), impacto (>3.3g), espera de 1s, quietud de 3s y enfriamiento de 15s.</string>
+    <string name="sheet_fall_log_title">Registro de alertas de caída</string>
+    <string name="sheet_fall_log_state">Estado actual: %1$s</string>
+    <string name="sheet_fall_log_thresholds">Umbrales: caída libre ≤0.40g (≥250ms) · impacto >3.3g · espera 1s · quietud 3s (~1g) · cooldown 15s</string>
+    <string name="sheet_fall_log_empty">Sin alertas registradas todavía. Cuando se dispare una alerta verás aquí los valores g capturados.</string>
+    <string name="sheet_fall_log_clear">Limpiar</string>
+    <string name="sheet_fall_log_entry_line">Caída libre: %1$s (%2$d ms) · Impacto: %3$s · Quietud 3s: %4$s (±%5$s)</string>
     <string name="sheet_sos_button">Pedir ayuda ahora (SOS)</string>
     <string name="sheet_keep_screen_title">Mantener pantalla encendida</string>
     <string name="sheet_keep_screen_desc">Evita que la pantalla se apague mientras miras Linklive.</string>
@@ -90,11 +98,17 @@
     <string name="action_retry">Intentar de nuevo</string>
 
     <!-- Foreground service & emergency alert notifications -->
-    <string name="notif_channel_name">Protección de seguridad Linklive</string>
-    <string name="notif_channel_desc">Mantiene activa la detección de caídas, tu sesión y el GPS en segundo plano.</string>
+    <string name="notif_location_channel_name">Ubicación GPS de Linklive</string>
+    <string name="notif_location_channel_desc">Mantiene activo el envío de tu ubicación en segundo plano.</string>
+    <string name="notif_location_title">Linklive está protegiendo tu ubicación</string>
+    <string name="notif_location_text_full">Ubicación GPS activa en segundo plano (actualización cada 5 min o al desplazarte).</string>
+    <string name="notif_location_text_foreground">Ubicación GPS activa mientras usas la app.</string>
+
+    <string name="notif_channel_name">Detección de caídas Linklive</string>
+    <string name="notif_channel_desc">Mantiene activa la detección de caídas en segundo plano.</string>
     <string name="notif_service_title">Linklive protegiendo tu seguridad</string>
-    <string name="notif_service_text_full">Detección de caídas, sesión y GPS activos en segundo plano.</string>
-    <string name="notif_service_text_foreground">Detección de caídas y protección activa.</string>
+    <string name="notif_service_text_full">Detección de caídas y protección activa en segundo plano.</string>
+    <string name="notif_service_text_foreground">Detección de caídas activa.</string>
     <string name="notif_fall_channel_name">Alertas de caída y emergencia</string>
     <string name="notif_fall_channel_desc">Avisos urgentes cuando Linklive detecta una posible caída.</string>
     <string name="notif_fall_title">¿Estás bien? Posible caída detectada</string>

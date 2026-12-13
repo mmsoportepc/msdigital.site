@@ -44,15 +44,23 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.FallTriggerLogEntry
+import com.example.fall.FallDetectionState
 import com.example.permissions.LinklivePermissionStatus
+import com.example.ui.components.FallTriggerLogCard
 import com.example.ui.components.PermissionStepCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PermissionsSheet(
     permissionStatus: LinklivePermissionStatus,
+    isLocationServiceRunning: Boolean,
+    lastLocationSyncMs: Long,
+    pendingLocationCount: Int,
     isServiceRunning: Boolean,
     isFallMonitoringActive: Boolean,
+    fallDetectionState: FallDetectionState,
+    fallTriggerLogs: List<FallTriggerLogEntry>,
     fallDetectionEnabled: Boolean,
     keepScreenOn: Boolean,
     onRequestForegroundLocation: () -> Unit,
@@ -61,6 +69,7 @@ fun PermissionsSheet(
     onRequestNotifications: () -> Unit,
     onToggleFallDetection: (Boolean) -> Unit,
     onToggleKeepScreenOn: (Boolean) -> Unit,
+    onClearFallLogs: () -> Unit,
     onTriggerManualSos: () -> Unit,
     onOpenLocationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -173,11 +182,11 @@ fun PermissionsSheet(
                 }
             }
 
-            // Active Protection status card
-            val protectionActive = isServiceRunning || isFallMonitoringActive
+            // Native background location tracking status card
+            val locationActive = isLocationServiceRunning && permissionStatus.hasForegroundLocation
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = if (protectionActive) {
+                    containerColor = if (locationActive) {
                         MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerLow
@@ -185,7 +194,7 @@ fun PermissionsSheet(
                 ),
                 border = BorderStroke(
                     1.dp,
-                    if (protectionActive) {
+                    if (locationActive) {
                         MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
                     } else {
                         MaterialTheme.colorScheme.outlineVariant
@@ -204,14 +213,17 @@ fun PermissionsSheet(
                     Icon(
                         imageVector = Icons.Filled.VerifiedUser,
                         contentDescription = null,
-                        tint = if (protectionActive) {
+                        tint = if (locationActive) {
                             MaterialTheme.colorScheme.secondary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = Modifier.size(30.dp)
                     )
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Text(
                             text = stringResource(R.string.sheet_session_title),
                             style = MaterialTheme.typography.titleMedium,
@@ -219,12 +231,33 @@ fun PermissionsSheet(
                         )
                         Text(
                             text = stringResource(
-                                if (protectionActive) R.string.sheet_session_active
+                                if (locationActive) R.string.sheet_session_active
                                 else R.string.sheet_session_inactive
                             ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (lastLocationSyncMs > 0L) {
+                            val formattedTime = android.text.format.DateFormat.format(
+                                "HH:mm",
+                                lastLocationSyncMs
+                            ).toString()
+                            Text(
+                                text = stringResource(R.string.sheet_location_last_sync, formattedTime),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (pendingLocationCount > 0) {
+                            Text(
+                                text = stringResource(
+                                    R.string.sheet_location_pending_queue,
+                                    pendingLocationCount
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
                     }
                 }
             }
@@ -264,6 +297,13 @@ fun PermissionsSheet(
                     )
                 }
             }
+
+            // In-app fall acceleration diagnostic log
+            FallTriggerLogCard(
+                detectionState = fallDetectionState,
+                logs = fallTriggerLogs,
+                onClearLogs = onClearFallLogs
+            )
 
             // Permissions checklist
             PermissionStepCard(

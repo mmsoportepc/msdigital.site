@@ -1,103 +1,171 @@
 package com.example.fall
 
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * Constantes configurables del algoritmo de detección de caídas (Doble Confirmación).
- * Ajusta estos valores si necesitas calibrar la sensibilidad en distintos dispositivos.
+ * Estados explícitos de la máquina de estados del detector de caídas.
+ */
+enum class FallDetectionState {
+    /** Monitoreo normal del acelerómetro buscando caída libre + impacto + espera + quietud. */
+    MONITORING,
+
+    /** Posible caída confirmada: pantalla de cuenta regresiva de 15 segundos activa. */
+    ALERTED,
+
+    /** Enfriamiento tras cancelar o enviar una alerta: ignora el sensor durante 15 segundos. */
+    COOLDOWN
+}
+
+/**
+ * Constantes numéricas calibradas según literatura técnica de detección de caídas en smartphones.
  */
 object FallDetectionConfig {
-    /** Etapa 1: Pico mínimo de aceleración lineal (sin gravedad) para detectar un impacto (en g). */
-    const val IMPACT_THRESHOLD_G = 2.5f
-
-    /** Aceleración estándar de la gravedad (m/s²). */
+    /** Gravedad estándar terrestre (m/s²). */
     const val STANDARD_GRAVITY_MS2 = 9.81f
 
-    /** Factor alpha del filtro pasa-altos para remover la gravedad (estándar Android). */
-    const val HIGH_PASS_ALPHA = 0.8f
+    /** Filtro de caída libre real: aceleración total cercana a 0g (en g). */
+    const val FREE_FALL_THRESHOLD_G = 0.40f
 
-    /** Pausa breve tras el pico de impacto para dejar pasar el rebote mecánico (ms). */
-    const val POST_IMPACT_SETTLE_MS = 250L
+    /** Duración mínima sostenida en caída libre (200–300 ms). */
+    const val MIN_FREE_FALL_DURATION_MS = 250L
 
-    /** Etapa 2: Ventana de monitoreo de inmovilidad tras el impacto (1.5 a 2 segundos). */
-    const val IMMOBILITY_WINDOW_MS = 1_800L
+    /** Ventana máxima tras terminar la caída libre para registrar el impacto (ms). */
+    const val IMPACT_WINDOW_AFTER_FREE_FALL_MS = 800L
 
-    /** Desviación estándar máxima de la aceleración lineal (m/s²) para confirmar inmovilidad. */
-    const val IMMOBILITY_MAX_STD_DEV_MS2 = 3.0f
+    /** Umbral de impacto alto para el vector suma de aceleración (rango seguro 3.0g–3.5g). */
+    const val IMPACT_THRESHOLD_G = 3.3f
 
-    /** Aceleración lineal media máxima (m/s²) para descartar actividad continua (caminar/levantarse). */
-    const val IMMOBILITY_MAX_MEAN_MS2 = 4.5f
+    /** Espera obligatoria post-impacto ("Dazed Period") antes de chequear quietud (1 segundo). */
+    const val POST_IMPACT_DAZED_MS = 1_000L
 
-    /** Mínimo de lecturas requeridas dentro de la ventana post-impacto para decidir con seguridad. */
-    const val MIN_POST_IMPACT_SAMPLES = 5
+    /** Margen inicial para el rebote físico inmediato del impacto (ms). */
+    const val IMPACT_REBOUND_GRACE_MS = 200L
 
-    /** Tiempo de enfriamiento tras disparar una alerta para evitar duplicados (ms). */
-    const val COOLDOWN_MS = 25_000L
+    /** Movimiento activo durante el dazed period que cancela la alerta (en g). */
+    const val DAZED_MOVEMENT_CANCEL_THRESHOLD_G = 1.65f
+
+    /** Tiempo sostenido de movimiento fuerte durante el dazed period para cancelar (ms). */
+    const val DAZED_MOVEMENT_MAX_MS = 250L
+
+    /** Pico extremo inmediato durante el dazed period tras el rebote inicial que cancela (en g). */
+    const val DAZED_HARD_MOVEMENT_THRESHOLD_G = 2.2f
+
+    /** Ventana consecutiva de inmovilidad requerida tras el segundo de espera (3 segundos). */
+    const val STILLNESS_DURATION_MS = 3_000L
+
+    /** Gravedad esperada en reposo (1g). */
+    const val STILLNESS_TARGET_GRAVITY_G = 1.0f
+
+    /** Tolerancia máxima alrededor de 1g durante los 3s de inmovilidad (0.72g–1.28g). */
+    const val STILLNESS_TOLERANCE_G = 0.28f
+
+    /** Duración del estado COOLDOWN ignorando completamente el sensor (15 segundos). */
+    const val COOLDOWN_DURATION_MS = 15_000L
+
+    /** Tiempo de respaldo por si ALERTED no recibe confirmación externa. */
+    const val ALERTED_SAFETY_TIMEOUT_MS = 60_000L
 }
 
 data class FallEvent(
+    val minFreeFallG: Float,
+    val freeFallDurationMs: Long,
     val peakImpactG: Float,
-    val postImpactStdDevMs2: Float,
-    val postImpactMeanMs2: Float,
+    val stillnessAvgG: Float,
+    val stillnessMaxDeviationG: Float,
     val timestampMs: Long
 )
 
 /**
- * Detector de caídas de Doble Confirmación usando lecturas de TYPE_ACCELEROMETER (m/s²):
- *
- * 1. Filtro pasa-altos: remueve la gravedad (~9.81 m/s²) para trabajar exclusivamente con la
- *    aceleración lineal del movimiento.
- * 2. Etapa 1 (Detección de impacto): detecta un pico de aceleración lineal >= [impactThresholdG] (2.5g).
- * 3. Etapa 2 (Inmovilidad post-impacto): monitorea el movimiento durante los siguientes
- *    [immobilityWindowMs] (1.8 segundos). Si la desviación estándar es menor a
- *    [immobilityMaxStdDevMs2] (3 m/s²) y no hay movimiento continuo, confirma la caída.
- *    Si la persona sigue moviéndose (sentarse, agacharse y levantarse, caminar), cancela.
+ * Máquina de estados para detección precisa de caídas:
+ * - MONITORING:
+ *   1) Caída libre real (<= 0.40g durante >= 250 ms).
+ *   2) Impacto fuerte (> 3.3g) dentro de la ventana posterior.
+ *   3) Dazed period obligatorio de 1 segundo completo tras el impacto (cancela si hay movimiento activo).
+ *   4) Confirmación de inmovilidad cercana a 1g durante 3 segundos consecutivos (cancela ante cualquier movimiento significativo).
+ * - ALERTED: mantiene la alerta activa mientras corre la cuenta regresiva de 15s.
+ * - COOLDOWN: ignora por completo el acelerómetro durante 15 segundos y luego vuelve a MONITORING.
  */
 class FallDetector(
+    private val freeFallThresholdG: Float = FallDetectionConfig.FREE_FALL_THRESHOLD_G,
+    private val minFreeFallDurationMs: Long = FallDetectionConfig.MIN_FREE_FALL_DURATION_MS,
+    private val impactWindowMs: Long = FallDetectionConfig.IMPACT_WINDOW_AFTER_FREE_FALL_MS,
     private val impactThresholdG: Float = FallDetectionConfig.IMPACT_THRESHOLD_G,
-    private val highPassAlpha: Float = FallDetectionConfig.HIGH_PASS_ALPHA,
-    private val postImpactSettleMs: Long = FallDetectionConfig.POST_IMPACT_SETTLE_MS,
-    private val immobilityWindowMs: Long = FallDetectionConfig.IMMOBILITY_WINDOW_MS,
-    private val immobilityMaxStdDevMs2: Float = FallDetectionConfig.IMMOBILITY_MAX_STD_DEV_MS2,
-    private val immobilityMaxMeanMs2: Float = FallDetectionConfig.IMMOBILITY_MAX_MEAN_MS2,
-    private val minPostImpactSamples: Int = FallDetectionConfig.MIN_POST_IMPACT_SAMPLES,
-    private val cooldownMs: Long = FallDetectionConfig.COOLDOWN_MS
+    private val postImpactDazedMs: Long = FallDetectionConfig.POST_IMPACT_DAZED_MS,
+    private val impactReboundGraceMs: Long = FallDetectionConfig.IMPACT_REBOUND_GRACE_MS,
+    private val dazedMovementThresholdG: Float = FallDetectionConfig.DAZED_MOVEMENT_CANCEL_THRESHOLD_G,
+    private val dazedMovementMaxMs: Long = FallDetectionConfig.DAZED_MOVEMENT_MAX_MS,
+    private val dazedHardMovementThresholdG: Float = FallDetectionConfig.DAZED_HARD_MOVEMENT_THRESHOLD_G,
+    private val stillnessDurationMs: Long = FallDetectionConfig.STILLNESS_DURATION_MS,
+    private val stillnessToleranceG: Float = FallDetectionConfig.STILLNESS_TOLERANCE_G,
+    private val cooldownDurationMs: Long = FallDetectionConfig.COOLDOWN_DURATION_MS
 ) {
 
-    private enum class Stage {
-        MONITORING_IMPACT,
-        MONITORING_IMMOBILITY
+    private enum class MonitoringPhase {
+        IDLE,
+        IN_FREE_FALL,
+        AWAITING_IMPACT,
+        POST_IMPACT_DAZED,
+        VERIFYING_STILLNESS
     }
 
-    private var stage: Stage = Stage.MONITORING_IMPACT
+    var currentState: FallDetectionState = FallDetectionState.MONITORING
+        private set
 
-    // Estimación de gravedad mediante filtro pasa-bajos (para restarla en el pasa-altos)
-    private var gravityX = 0f
-    private var gravityY = FallDetectionConfig.STANDARD_GRAVITY_MS2
-    private var gravityZ = 0f
-    private var hasGravityEstimate = false
+    private var phase: MonitoringPhase = MonitoringPhase.IDLE
 
-    private var impactDetectedAtMs = 0L
-    private var peakImpactG = 0f
-    private val postImpactMagnitudes = mutableListOf<Float>()
+    // Seguimiento de caída libre
+    private var freeFallStartMs: Long = 0L
+    private var lastFreeFallSampleMs: Long = 0L
+    private var qualifiedFreeFallDurationMs: Long = 0L
+    private var minFreeFallG: Float = 1f
 
-    private var lastTriggerTimestampMs = -cooldownMs
+    // Seguimiento de impacto y dazed period (1 segundo)
+    private var impactTimestampMs: Long = 0L
+    private var peakImpactG: Float = 0f
+    private var dazedMovementStartMs: Long = -1L
+    private var lastDazedMovementSampleMs: Long = -1L
 
-    fun reset() {
-        stage = Stage.MONITORING_IMPACT
-        impactDetectedAtMs = 0L
+    // Seguimiento de inmovilidad consecutiva (3 segundos cercanos a 1g)
+    private var stillnessStartMs: Long = 0L
+    private var stillnessSamplesSumG: Float = 0f
+    private var stillnessSampleCount: Int = 0
+    private var stillnessMaxDeviationG: Float = 0f
+
+    // Temporizadores de estados ALERTED y COOLDOWN
+    private var alertedAtMs: Long = 0L
+    private var cooldownStartMs: Long = 0L
+
+    fun resetToMonitoring() {
+        currentState = FallDetectionState.MONITORING
+        resetMonitoringBuffers()
+    }
+
+    fun enterCooldown(nowMs: Long) {
+        currentState = FallDetectionState.COOLDOWN
+        cooldownStartMs = nowMs
+        resetMonitoringBuffers()
+    }
+
+    private fun resetMonitoringBuffers() {
+        phase = MonitoringPhase.IDLE
+        freeFallStartMs = 0L
+        lastFreeFallSampleMs = 0L
+        qualifiedFreeFallDurationMs = 0L
+        minFreeFallG = 1f
+        impactTimestampMs = 0L
         peakImpactG = 0f
-        postImpactMagnitudes.clear()
-    }
-
-    fun startCooldown(nowMs: Long) {
-        lastTriggerTimestampMs = nowMs
-        reset()
+        dazedMovementStartMs = -1L
+        lastDazedMovementSampleMs = -1L
+        stillnessStartMs = 0L
+        stillnessSamplesSumG = 0f
+        stillnessSampleCount = 0
+        stillnessMaxDeviationG = 0f
     }
 
     /**
-     * Procesa una muestra cruda de TYPE_ACCELEROMETER (ax, ay, az en m/s²) y devuelve un [FallEvent]
-     * únicamente cuando se cumplen ambas etapas: impacto fuerte + inmovilidad posterior.
+     * Procesa una muestra de TYPE_ACCELEROMETER (m/s²).
+     * Devuelve un [FallEvent] únicamente cuando la máquina pasa de MONITORING a ALERTED.
      */
     fun onAccelerometerSample(
         ax: Float,
@@ -105,98 +173,166 @@ class FallDetector(
         az: Float,
         timestampMs: Long
     ): FallEvent? {
-        val linearMagnitudeMs2 = extractLinearAccelerationMagnitude(ax, ay, az)
-        val linearG = linearMagnitudeMs2 / FallDetectionConfig.STANDARD_GRAVITY_MS2
+        when (currentState) {
+            FallDetectionState.COOLDOWN -> {
+                if (timestampMs - cooldownStartMs >= cooldownDurationMs) {
+                    resetToMonitoring()
+                }
+                return null
+            }
 
-        if (timestampMs - lastTriggerTimestampMs < cooldownMs) {
-            return null
+            FallDetectionState.ALERTED -> {
+                if (timestampMs - alertedAtMs >= FallDetectionConfig.ALERTED_SAFETY_TIMEOUT_MS) {
+                    enterCooldown(timestampMs)
+                }
+                return null
+            }
+
+            FallDetectionState.MONITORING -> {
+                return processMonitoringSample(ax, ay, az, timestampMs)
+            }
         }
+    }
 
-        when (stage) {
-            Stage.MONITORING_IMPACT -> {
-                if (linearG >= impactThresholdG) {
-                    stage = Stage.MONITORING_IMMOBILITY
-                    impactDetectedAtMs = timestampMs
-                    peakImpactG = linearG
-                    postImpactMagnitudes.clear()
+    private fun processMonitoringSample(
+        ax: Float,
+        ay: Float,
+        az: Float,
+        timestampMs: Long
+    ): FallEvent? {
+        val svmG = sqrt(ax * ax + ay * ay + az * az) / FallDetectionConfig.STANDARD_GRAVITY_MS2
+
+        when (phase) {
+            MonitoringPhase.IDLE -> {
+                if (svmG <= freeFallThresholdG) {
+                    phase = MonitoringPhase.IN_FREE_FALL
+                    freeFallStartMs = timestampMs
+                    lastFreeFallSampleMs = timestampMs
+                    minFreeFallG = svmG
                 }
             }
 
-            Stage.MONITORING_IMMOBILITY -> {
-                if (linearG > peakImpactG) {
-                    peakImpactG = linearG
+            MonitoringPhase.IN_FREE_FALL -> {
+                if (svmG <= freeFallThresholdG) {
+                    lastFreeFallSampleMs = timestampMs
+                    if (svmG < minFreeFallG) {
+                        minFreeFallG = svmG
+                    }
+                } else {
+                    val hasMultipleFreeFallSamples = lastFreeFallSampleMs > freeFallStartMs
+                    val totalFreeFallSpanMs = timestampMs - freeFallStartMs
+                    if (hasMultipleFreeFallSamples && totalFreeFallSpanMs >= minFreeFallDurationMs) {
+                        qualifiedFreeFallDurationMs = totalFreeFallSpanMs
+                        if (svmG > impactThresholdG) {
+                            startPostImpactDazedPeriod(timestampMs, svmG)
+                        } else {
+                            phase = MonitoringPhase.AWAITING_IMPACT
+                        }
+                    } else {
+                        resetMonitoringBuffers()
+                    }
                 }
+            }
 
-                val elapsedSinceImpact = timestampMs - impactDetectedAtMs
-                if (elapsedSinceImpact < postImpactSettleMs) {
+            MonitoringPhase.AWAITING_IMPACT -> {
+                if (timestampMs - lastFreeFallSampleMs > impactWindowMs) {
+                    resetMonitoringBuffers()
                     return null
                 }
 
-                postImpactMagnitudes.add(linearMagnitudeMs2)
-
-                if (elapsedSinceImpact >= postImpactSettleMs + immobilityWindowMs) {
-                    val event = evaluatePostImpactImmobility(timestampMs)
-                    reset()
-                    return event
+                if (svmG > impactThresholdG) {
+                    startPostImpactDazedPeriod(timestampMs, svmG)
                 }
+            }
+
+            MonitoringPhase.POST_IMPACT_DAZED -> {
+                if (svmG > peakImpactG) {
+                    peakImpactG = svmG
+                }
+
+                val elapsedSinceImpact = timestampMs - impactTimestampMs
+                if (elapsedSinceImpact < postImpactDazedMs) {
+                    // Tras el rebote físico inicial (~200ms), cancelar si hay movimiento activo claro
+                    if (elapsedSinceImpact >= impactReboundGraceMs) {
+                        if (svmG > dazedHardMovementThresholdG) {
+                            resetMonitoringBuffers()
+                            return null
+                        }
+                        if (svmG > dazedMovementThresholdG) {
+                            if (dazedMovementStartMs < 0L || (timestampMs - lastDazedMovementSampleMs) > 300L) {
+                                dazedMovementStartMs = timestampMs
+                            }
+                            lastDazedMovementSampleMs = timestampMs
+                            if (timestampMs - dazedMovementStartMs >= dazedMovementMaxMs) {
+                                resetMonitoringBuffers()
+                                return null
+                            }
+                        } else {
+                            dazedMovementStartMs = -1L
+                        }
+                    }
+                    return null
+                }
+
+                // Se completó 1 segundo completo post-impacto: inicia verificación de 3s de quietud
+                phase = MonitoringPhase.VERIFYING_STILLNESS
+                stillnessStartMs = timestampMs
+                stillnessSamplesSumG = 0f
+                stillnessSampleCount = 0
+                stillnessMaxDeviationG = 0f
+                return evaluateStillnessSample(svmG, timestampMs)
+            }
+
+            MonitoringPhase.VERIFYING_STILLNESS -> {
+                return evaluateStillnessSample(svmG, timestampMs)
             }
         }
 
         return null
     }
 
-    /**
-     * Filtro pasa-altos estándar de Android para aislar la aceleración lineal sin gravedad.
-     */
-    private fun extractLinearAccelerationMagnitude(ax: Float, ay: Float, az: Float): Float {
-        if (!hasGravityEstimate) {
-            gravityX = ax
-            gravityY = ay
-            gravityZ = az
-            hasGravityEstimate = true
-            return 0f
+    private fun evaluateStillnessSample(svmG: Float, timestampMs: Long): FallEvent? {
+        val deviation = abs(svmG - FallDetectionConfig.STILLNESS_TARGET_GRAVITY_G)
+        if (deviation > stillnessToleranceG) {
+            // Movimiento significativo durante los 3 segundos consecutivos: falsa alarma
+            resetMonitoringBuffers()
+            return null
         }
 
-        gravityX = highPassAlpha * gravityX + (1f - highPassAlpha) * ax
-        gravityY = highPassAlpha * gravityY + (1f - highPassAlpha) * ay
-        gravityZ = highPassAlpha * gravityZ + (1f - highPassAlpha) * az
+        stillnessSamplesSumG += svmG
+        stillnessSampleCount += 1
+        if (deviation > stillnessMaxDeviationG) {
+            stillnessMaxDeviationG = deviation
+        }
 
-        val linearX = ax - gravityX
-        val linearY = ay - gravityY
-        val linearZ = az - gravityZ
+        if (timestampMs - stillnessStartMs >= stillnessDurationMs) {
+            val avgStillnessG = if (stillnessSampleCount > 0) {
+                stillnessSamplesSumG / stillnessSampleCount
+            } else {
+                svmG
+            }
+            val event = FallEvent(
+                minFreeFallG = minFreeFallG,
+                freeFallDurationMs = qualifiedFreeFallDurationMs,
+                peakImpactG = peakImpactG,
+                stillnessAvgG = avgStillnessG,
+                stillnessMaxDeviationG = stillnessMaxDeviationG,
+                timestampMs = timestampMs
+            )
+            currentState = FallDetectionState.ALERTED
+            alertedAtMs = timestampMs
+            resetMonitoringBuffers()
+            return event
+        }
 
-        return sqrt(linearX * linearX + linearY * linearY + linearZ * linearZ)
+        return null
     }
 
-    private fun evaluatePostImpactImmobility(timestampMs: Long): FallEvent? {
-        if (postImpactMagnitudes.size < minPostImpactSamples) {
-            return null
-        }
-
-        var sum = 0.0
-        for (value in postImpactMagnitudes) {
-            sum += value
-        }
-        val mean = (sum / postImpactMagnitudes.size).toFloat()
-
-        var varianceSum = 0.0
-        for (value in postImpactMagnitudes) {
-            val diff = value - mean
-            varianceSum += diff * diff
-        }
-        val stdDev = sqrt(varianceSum / postImpactMagnitudes.size).toFloat()
-
-        val isStill = stdDev < immobilityMaxStdDevMs2 && mean <= immobilityMaxMeanMs2
-        if (!isStill) {
-            return null
-        }
-
-        lastTriggerTimestampMs = timestampMs
-        return FallEvent(
-            peakImpactG = peakImpactG,
-            postImpactStdDevMs2 = stdDev,
-            postImpactMeanMs2 = mean,
-            timestampMs = timestampMs
-        )
+    private fun startPostImpactDazedPeriod(timestampMs: Long, impactG: Float) {
+        phase = MonitoringPhase.POST_IMPACT_DAZED
+        impactTimestampMs = timestampMs
+        peakImpactG = impactG
+        dazedMovementStartMs = -1L
+        lastDazedMovementSampleMs = -1L
     }
 }

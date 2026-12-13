@@ -89,6 +89,7 @@ class FallAlertActivity : ComponentActivity() {
                             message = message,
                             isManualSos = lastWasManualSos
                         )
+                        LinkliveSessionService.notifyAlertResolved(this@FallAlertActivity)
                         alertUiState = when (result) {
                             is FallAlertSendResult.Success -> FallAlertUiState.Sent(
                                 latitude = result.latitude,

@@ -88,7 +88,13 @@ fun LinkliveApp(
     ) { result ->
         val granted = result.values.any { it }
         viewModel.refreshPermissions()
-        if (!granted) {
+        if (granted) {
+            // Android 10/11+ two-step flow: once foreground location is granted, prompt step 2
+            val updatedStatus = PermissionChecker.check(context)
+            if (updatedStatus.requiresBackgroundPermission && !updatedStatus.hasBackgroundLocation) {
+                viewModel.showBackgroundDisclosure()
+            }
+        } else {
             val activity = context as? ComponentActivity
             val canAskAgain = activity != null && (
                 ActivityCompat.shouldShowRequestPermissionRationale(
@@ -225,7 +231,7 @@ fun LinkliveApp(
                     onRequestReload = viewModel::triggerReload,
                     onOpenPermissions = viewModel::openPermissionsSheet,
                     onRequestLocationPermissionFromWeb = requestForegroundLocation,
-                    onAuthTokenCaptured = viewModel::saveAuthToken
+                    onSessionCaptured = viewModel::saveSessionIdentity
                 )
             }
         }
@@ -233,8 +239,13 @@ fun LinkliveApp(
         if (uiState.showPermissionsSheet) {
             PermissionsSheet(
                 permissionStatus = uiState.permissionStatus,
+                isLocationServiceRunning = uiState.isLocationServiceRunning,
+                lastLocationSyncMs = uiState.lastLocationSyncMs,
+                pendingLocationCount = uiState.pendingLocationCount,
                 isServiceRunning = uiState.isServiceRunning,
                 isFallMonitoringActive = uiState.isFallMonitoringActive,
+                fallDetectionState = uiState.fallDetectionState,
+                fallTriggerLogs = uiState.fallTriggerLogs,
                 fallDetectionEnabled = uiState.fallDetectionEnabled,
                 keepScreenOn = uiState.keepScreenOn,
                 onRequestForegroundLocation = requestForegroundLocation,
@@ -243,6 +254,7 @@ fun LinkliveApp(
                 onRequestNotifications = requestNotifications,
                 onToggleFallDetection = viewModel::setFallDetectionEnabled,
                 onToggleKeepScreenOn = viewModel::setKeepScreenOn,
+                onClearFallLogs = viewModel::clearFallTriggerLogs,
                 onTriggerManualSos = {
                     viewModel.closePermissionsSheet()
                     context.startActivity(

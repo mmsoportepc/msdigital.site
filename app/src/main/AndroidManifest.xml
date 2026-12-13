@@ -14,7 +14,7 @@
     <uses-permission android:name="android.permission.BODY_SENSORS" />
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
 
-    <!-- Foreground Service (Location + Health/Sensors), Notifications & Emergency Alert -->
+    <!-- Foreground Services (Location + Health/Sensors), Notifications & Emergency Alert -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
@@ -62,10 +62,17 @@
             android:theme="@style/Theme.MyApplication"
             android:turnScreenOn="true" />
 
+        <!-- Servicio en primer plano dedicado exclusivamente a la ubicación GPS -->
+        <service
+            android:name=".service.LocationTrackingService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
+        <!-- Servicio en primer plano para detección de caídas -->
         <service
             android:name=".service.LinkliveSessionService"
             android:exported="false"
-            android:foregroundServiceType="location|health" />
+            android:foregroundServiceType="health" />
     </application>
 
 </manifest>

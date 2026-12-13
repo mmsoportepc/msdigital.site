@@ -12,24 +12,19 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.location.Location
-import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
-import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
-import android.webkit.CookieManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import androidx.core.location.LocationListenerCompat
-import androidx.core.location.LocationManagerCompat
-import androidx.core.location.LocationRequestCompat
 import com.example.FallAlertActivity
 import com.example.MainActivity
 import com.example.R
+import com.example.data.FallTriggerLogEntry
 import com.example.data.LinklivePreferences
+import com.example.fall.FallDetectionState
 import com.example.fall.FallDetector
 import com.example.fall.FallEvent
 import com.example.permissions.PermissionChecker
@@ -43,31 +38,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Persistent foreground service running GPS tracking and continuous accelerometer-based
- * fall detection in parallel, even when the screen is off or Linklive is in the background.
+ * Persistent foreground service dedicated to continuous accelerometer-based fall detection,
+ * running in parallel with LocationTrackingService even when the screen is off.
  */
 class LinkliveSessionService : Service(), SensorEventListener {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private var locationManager: LocationManager? = null
     private var sensorManager: SensorManager? = null
     private var accelerometer: Sensor? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
-    private val activeProviders = mutableListOf<String>()
     private val fallDetector = FallDetector()
     private var isSensorRegistered = false
     private var fallMonitoringDesired = true
 
-    private val locationListener = LocationListenerCompat { location ->
-        _lastLocation.value = location
-        runCatching { CookieManager.getInstance().flush() }
-    }
-
     override fun onCreate() {
         super.onCreate()
-        locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         createNotificationChannels()
@@ -94,23 +81,23 @@ class LinkliveSessionService : Service(), SensorEventListener {
                 return START_NOT_STICKY
             }
             ACTION_ALERT_RESOLVED -> {
-                fallDetector.startCooldown(System.currentTimeMillis())
+                fallDetector.enterCooldown(System.currentTimeMillis())
+                _detectionState.value = fallDetector.currentState
                 dismissFallAlertNotification(this)
                 return START_STICKY
             }
         }
 
-        val permissionStatus = PermissionChecker.check(this)
         val hasAccelerometer = accelerometer != null
-
-        if (!permissionStatus.hasForegroundLocation && !hasAccelerometer) {
-            Log.w(TAG, "Cannot start safety service without location permission or accelerometer.")
+        if (!hasAccelerometer) {
+            Log.w(TAG, "Cannot start fall detection service without accelerometer sensor.")
             stopSelf()
             return START_NOT_STICKY
         }
 
+        val permissionStatus = PermissionChecker.check(this)
         val notification = buildPersistentNotification(permissionStatus.hasBackgroundLocation)
-        val started = startForegroundSafely(notification, permissionStatus.hasForegroundLocation)
+        val started = startForegroundSafely(notification)
         if (!started) {
             _isRunning.value = false
             stopSelf()
@@ -119,11 +106,7 @@ class LinkliveSessionService : Service(), SensorEventListener {
 
         _isRunning.value = true
 
-        if (permissionStatus.hasForegroundLocation) {
-            startLocationUpdates()
-        }
-
-        if (fallMonitoringDesired && hasAccelerometer) {
+        if (fallMonitoringDesired) {
             startFallDetection()
         } else {
             stopFallDetection()
@@ -132,66 +115,22 @@ class LinkliveSessionService : Service(), SensorEventListener {
         return START_STICKY
     }
 
-    private fun startForegroundSafely(
-        notification: Notification,
-        hasLocationPermission: Boolean
-    ): Boolean {
-        val primaryType = computeForegroundServiceType(
-            includeLocation = hasLocationPermission,
-            includeHealth = true
-        )
-        try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, primaryType)
-            return true
+    private fun startForegroundSafely(notification: Notification): Boolean {
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+        } else {
+            0
+        }
+        return try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+            true
         } catch (e: SecurityException) {
-            Log.w(TAG, "Primary foreground service type rejected, retrying fallback type", e)
+            Log.e(TAG, "SecurityException starting fall detection health foreground service", e)
+            false
         } catch (e: Exception) {
-            Log.w(TAG, "Failed starting foreground service with primary type", e)
+            Log.e(TAG, "Failed starting fall detection foreground service", e)
+            false
         }
-
-        // Fallback: try location-only if location permission is granted, else health-only
-        if (hasLocationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                ServiceCompat.startForeground(
-                    this,
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                )
-                return true
-            } catch (e: Exception) {
-                Log.e(TAG, "Fallback location foreground service failed", e)
-            }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            try {
-                ServiceCompat.startForeground(
-                    this,
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
-                )
-                return true
-            } catch (e: Exception) {
-                Log.e(TAG, "Fallback health foreground service failed", e)
-            }
-        }
-
-        return false
-    }
-
-    private fun computeForegroundServiceType(
-        includeLocation: Boolean,
-        includeHealth: Boolean
-    ): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
-        var type = 0
-        if (includeLocation) {
-            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-        }
-        if (includeHealth && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
-        }
-        return type
     }
 
     private fun startFallDetection() {
@@ -200,11 +139,12 @@ class LinkliveSessionService : Service(), SensorEventListener {
         if (isSensorRegistered) return
 
         acquirePartialWakeLock()
-        fallDetector.reset()
+        fallDetector.resetToMonitoring()
+        _detectionState.value = fallDetector.currentState
         val registered = manager.registerListener(
             this,
             sensor,
-            SensorManager.SENSOR_DELAY_NORMAL
+            SensorManager.SENSOR_DELAY_UI
         )
         isSensorRegistered = registered
         _isFallMonitoringActive.value = registered
@@ -255,6 +195,7 @@ class LinkliveSessionService : Service(), SensorEventListener {
             az = values[2],
             timestampMs = System.currentTimeMillis()
         )
+        _detectionState.value = fallDetector.currentState
 
         if (fallEvent != null) {
             handlePossibleFallDetected(fallEvent)
@@ -268,19 +209,36 @@ class LinkliveSessionService : Service(), SensorEventListener {
     private fun handlePossibleFallDetected(fallEvent: FallEvent) {
         Log.i(
             TAG,
-            "Possible fall detected: peakG=${fallEvent.peakImpactG}, " +
-                "stdDev=${fallEvent.postImpactStdDevMs2}, mean=${fallEvent.postImpactMeanMs2}"
+            "State -> ALERTED: minFreeFallG=%.2fg (%dms), peakImpactG=%.2fg, stillnessAvg=%.2fg (±%.2fg)"
+                .format(
+                    fallEvent.minFreeFallG,
+                    fallEvent.freeFallDurationMs,
+                    fallEvent.peakImpactG,
+                    fallEvent.stillnessAvgG,
+                    fallEvent.stillnessMaxDeviationG
+                )
         )
+
+        serviceScope.launch {
+            LinklivePreferences(applicationContext).addFallTriggerLog(
+                FallTriggerLogEntry(
+                    timestampMs = fallEvent.timestampMs,
+                    minFreeFallG = fallEvent.minFreeFallG,
+                    freeFallDurationMs = fallEvent.freeFallDurationMs,
+                    peakImpactG = fallEvent.peakImpactG,
+                    stillnessAvgG = fallEvent.stillnessAvgG,
+                    stillnessMaxDeviationG = fallEvent.stillnessMaxDeviationG
+                )
+            )
+        }
 
         val alertIntent = FallAlertActivity.createIntent(
             context = this,
             startImmediateSos = false
         )
 
-        // 1. Post high-priority Full-Screen Intent notification so Android wakes lock screen
         postFallAlertNotification(alertIntent)
 
-        // 2. Also launch directly when allowed so foreground users see "¿Estás bien?" immediately
         runCatching {
             startActivity(alertIntent)
         }.onFailure { err ->
@@ -314,62 +272,6 @@ class LinkliveSessionService : Service(), SensorEventListener {
             getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         runCatching {
             notificationManager?.notify(FALL_ALERT_NOTIFICATION_ID, notification)
-        }
-    }
-
-    private fun startLocationUpdates() {
-        val manager = locationManager ?: return
-        stopLocationUpdates()
-
-        val request = LocationRequestCompat.Builder(LOCATION_INTERVAL_MS)
-            .setMinUpdateIntervalMillis(LOCATION_MIN_INTERVAL_MS)
-            .setMinUpdateDistanceMeters(LOCATION_MIN_DISTANCE_M)
-            .setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY)
-            .build()
-
-        val candidateProviders = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                add(LocationManager.FUSED_PROVIDER)
-            }
-            add(LocationManager.GPS_PROVIDER)
-            add(LocationManager.NETWORK_PROVIDER)
-        }
-
-        for (provider in candidateProviders) {
-            if (!LocationManagerCompat.hasProvider(manager, provider)) continue
-            try {
-                LocationManagerCompat.requestLocationUpdates(
-                    manager,
-                    provider,
-                    request,
-                    locationListener,
-                    Looper.getMainLooper()
-                )
-                activeProviders.add(provider)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    provider == LocationManager.FUSED_PROVIDER
-                ) {
-                    break
-                }
-            } catch (e: SecurityException) {
-                Log.w(TAG, "Missing location permission for provider $provider", e)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed requesting updates from provider $provider", e)
-            }
-        }
-    }
-
-    private fun stopLocationUpdates() {
-        val manager = locationManager ?: return
-        if (activeProviders.isNotEmpty()) {
-            try {
-                LocationManagerCompat.removeUpdates(manager, locationListener)
-            } catch (e: SecurityException) {
-                Log.w(TAG, "Missing location permission when removing updates", e)
-            } catch (e: Exception) {
-                Log.w(TAG, "Error removing location updates", e)
-            }
-            activeProviders.clear()
         }
     }
 
@@ -436,7 +338,6 @@ class LinkliveSessionService : Service(), SensorEventListener {
 
     override fun onDestroy() {
         stopFallDetection()
-        stopLocationUpdates()
         serviceScope.cancel()
         _isRunning.value = false
         super.onDestroy()
@@ -456,18 +357,14 @@ class LinkliveSessionService : Service(), SensorEventListener {
         private const val ACTION_STOP = "com.example.service.ACTION_STOP"
         private const val ACTION_ALERT_RESOLVED = "com.example.service.ACTION_ALERT_RESOLVED"
 
-        private const val LOCATION_INTERVAL_MS = 30_000L
-        private const val LOCATION_MIN_INTERVAL_MS = 15_000L
-        private const val LOCATION_MIN_DISTANCE_M = 10f
-
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
         private val _isFallMonitoringActive = MutableStateFlow(false)
         val isFallMonitoringActive: StateFlow<Boolean> = _isFallMonitoringActive.asStateFlow()
 
-        private val _lastLocation = MutableStateFlow<Location?>(null)
-        val lastLocation: StateFlow<Location?> = _lastLocation.asStateFlow()
+        private val _detectionState = MutableStateFlow(FallDetectionState.MONITORING)
+        val detectionState: StateFlow<FallDetectionState> = _detectionState.asStateFlow()
 
         fun start(context: Context) {
             val intent = Intent(context, LinkliveSessionService::class.java).apply {

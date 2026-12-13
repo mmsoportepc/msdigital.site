@@ -7,10 +7,13 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.FallTriggerLogEntry
 import com.example.data.LinklivePreferences
+import com.example.fall.FallDetectionState
 import com.example.permissions.LinklivePermissionStatus
 import com.example.permissions.PermissionChecker
 import com.example.service.LinkliveSessionService
+import com.example.service.LocationTrackingService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,8 +34,13 @@ data class LinkliveUiState(
     val fallDetectionEnabled: Boolean = true,
     val permissionStatus: LinklivePermissionStatus = LinklivePermissionStatus(),
     val isOnline: Boolean = true,
+    val isLocationServiceRunning: Boolean = false,
     val isServiceRunning: Boolean = false,
     val isFallMonitoringActive: Boolean = false,
+    val fallDetectionState: FallDetectionState = FallDetectionState.MONITORING,
+    val fallTriggerLogs: List<FallTriggerLogEntry> = emptyList(),
+    val lastLocationSyncMs: Long = 0L,
+    val pendingLocationCount: Int = 0,
     val showPermissionsSheet: Boolean = false,
     val showBackgroundDisclosure: Boolean = false,
     val webViewLoadState: WebViewLoadState = WebViewLoadState.Loading(10),
@@ -52,8 +60,12 @@ class LinkliveViewModel(application: Application) : AndroidViewModel(application
         LinkliveUiState(
             permissionStatus = PermissionChecker.check(application),
             isOnline = checkInitialOnlineState(),
+            isLocationServiceRunning = LocationTrackingService.isRunning.value,
             isServiceRunning = LinkliveSessionService.isRunning.value,
-            isFallMonitoringActive = LinkliveSessionService.isFallMonitoringActive.value
+            isFallMonitoringActive = LinkliveSessionService.isFallMonitoringActive.value,
+            fallDetectionState = LinkliveSessionService.detectionState.value,
+            lastLocationSyncMs = LocationTrackingService.lastSyncTimestampMs.value,
+            pendingLocationCount = LocationTrackingService.pendingQueueSize.value
         )
     )
     val uiState: StateFlow<LinkliveUiState> = _uiState.asStateFlow()
@@ -77,29 +89,56 @@ class LinkliveViewModel(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch {
-            combine(
+            val prefFlow = combine(
                 preferences.hasCompletedOnboarding,
                 preferences.keepScreenOn,
                 preferences.fallDetectionEnabled,
-                LinkliveSessionService.isRunning,
-                LinkliveSessionService.isFallMonitoringActive
-            ) { onboardingDone, keepScreenOn, fallEnabled, serviceRunning, fallActive ->
+                preferences.fallTriggerLogs
+            ) { onboardingDone, keepScreenOn, fallEnabled, fallLogs ->
                 PreferenceSnapshot(
                     onboardingDone = onboardingDone,
                     keepScreenOn = keepScreenOn,
                     fallEnabled = fallEnabled,
-                    serviceRunning = serviceRunning,
+                    fallLogs = fallLogs
+                )
+            }
+
+            val serviceFlow = combine(
+                LocationTrackingService.isRunning,
+                LocationTrackingService.lastSyncTimestampMs,
+                LocationTrackingService.pendingQueueSize,
+                LinkliveSessionService.isRunning,
+                LinkliveSessionService.isFallMonitoringActive
+            ) { locRunning, lastSync, pendingCount, fallServiceRunning, fallActive ->
+                ServiceSnapshot(
+                    locationServiceRunning = locRunning,
+                    lastSyncMs = lastSync,
+                    pendingCount = pendingCount,
+                    fallServiceRunning = fallServiceRunning,
                     fallActive = fallActive
                 )
-            }.collect { snap ->
+            }
+
+            combine(
+                prefFlow,
+                serviceFlow,
+                LinkliveSessionService.detectionState
+            ) { prefs, services, detectionState ->
+                Triple(prefs, services, detectionState)
+            }.collect { (prefs, services, detectionState) ->
                 _uiState.update { state ->
                     state.copy(
                         isPreferencesLoaded = true,
-                        hasCompletedOnboarding = snap.onboardingDone,
-                        keepScreenOn = snap.keepScreenOn,
-                        fallDetectionEnabled = snap.fallEnabled,
-                        isServiceRunning = snap.serviceRunning,
-                        isFallMonitoringActive = snap.fallActive
+                        hasCompletedOnboarding = prefs.onboardingDone,
+                        keepScreenOn = prefs.keepScreenOn,
+                        fallDetectionEnabled = prefs.fallEnabled,
+                        fallTriggerLogs = prefs.fallLogs,
+                        isLocationServiceRunning = services.locationServiceRunning,
+                        lastLocationSyncMs = services.lastSyncMs,
+                        pendingLocationCount = services.pendingCount,
+                        isServiceRunning = services.fallServiceRunning,
+                        isFallMonitoringActive = services.fallActive,
+                        fallDetectionState = detectionState
                     )
                 }
             }
@@ -127,16 +166,14 @@ class LinkliveViewModel(application: Application) : AndroidViewModel(application
                 isOnline = online
             )
         }
-        if (status.hasForegroundLocation || _uiState.value.fallDetectionEnabled) {
-            LinkliveSessionService.start(context)
-        }
+        startSafetyServices(syncLocationNow = false)
     }
 
     fun completeOnboarding() {
         viewModelScope.launch {
             preferences.setOnboardingCompleted(true)
         }
-        ensureSessionServiceRunning()
+        startSafetyServices(syncLocationNow = true)
     }
 
     fun setKeepScreenOn(enabled: Boolean) {
@@ -149,15 +186,34 @@ class LinkliveViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             preferences.setFallDetectionEnabled(enabled)
             if (enabled) {
-                ensureSessionServiceRunning()
+                LinkliveSessionService.start(getApplication())
             }
         }
     }
 
-    fun saveAuthToken(token: String) {
-        if (token.isBlank()) return
+    fun clearFallTriggerLogs() {
         viewModelScope.launch {
-            preferences.saveAuthToken(token)
+            preferences.clearFallTriggerLogs()
+        }
+    }
+
+    fun saveSessionIdentity(userId: String?, token: String?) {
+        val cleanUserId = userId?.trim().orEmpty()
+        val cleanToken = token?.trim().orEmpty()
+        if (cleanUserId.isBlank() && cleanToken.isBlank()) return
+
+        viewModelScope.launch {
+            val previousUserId = preferences.getSavedUserId()
+            if (cleanUserId.isNotBlank()) {
+                preferences.saveUserId(cleanUserId)
+            }
+            if (cleanToken.isNotBlank()) {
+                preferences.saveAuthToken(cleanToken)
+            }
+            // Trigger immediate native location sync once usuario_id becomes known
+            if (cleanUserId.isNotBlank() && previousUserId != cleanUserId) {
+                LocationTrackingService.start(getApplication(), syncNow = true)
+            }
         }
     }
 
@@ -220,9 +276,14 @@ class LinkliveViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun ensureSessionServiceRunning() {
+    fun startSafetyServices(syncLocationNow: Boolean = false) {
         val context = getApplication<Application>()
-        LinkliveSessionService.start(context)
+        if (PermissionChecker.check(context).hasForegroundLocation) {
+            LocationTrackingService.start(context, syncNow = syncLocationNow)
+        }
+        if (_uiState.value.fallDetectionEnabled) {
+            LinkliveSessionService.start(context)
+        }
     }
 
     override fun onCleared() {
@@ -236,7 +297,14 @@ class LinkliveViewModel(application: Application) : AndroidViewModel(application
         val onboardingDone: Boolean,
         val keepScreenOn: Boolean,
         val fallEnabled: Boolean,
-        val serviceRunning: Boolean,
+        val fallLogs: List<FallTriggerLogEntry>
+    )
+
+    private data class ServiceSnapshot(
+        val locationServiceRunning: Boolean,
+        val lastSyncMs: Long,
+        val pendingCount: Int,
+        val fallServiceRunning: Boolean,
         val fallActive: Boolean
     )
 }

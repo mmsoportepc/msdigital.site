@@ -11,7 +11,7 @@ import androidx.core.location.LocationManagerCompat
 import androidx.core.os.CancellationSignal
 import com.example.data.LinklivePreferences
 import com.example.permissions.PermissionChecker
-import com.example.service.LinkliveSessionService
+import com.example.service.LocationTrackingService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -62,6 +62,7 @@ object FallAlertApiClient {
     ): FallAlertSendResult = withContext(Dispatchers.IO) {
         val preferences = LinklivePreferences(context)
         val savedToken = runCatching { preferences.getSavedAuthToken() }.getOrDefault("")
+        val savedUserId = runCatching { preferences.getSavedUserId() }.getOrDefault("")
 
         val cookieHeader = runCatching {
             CookieManager.getInstance().getCookie(LINKLIVE_BASE_URL)
@@ -77,6 +78,7 @@ object FallAlertApiClient {
 
         val payload = JSONObject().apply {
             put("token", resolvedToken)
+            put("usuario_id", savedUserId)
             put("latitud", lat ?: JSONObject.NULL)
             put("longitud", lng ?: JSONObject.NULL)
             put("mensaje", message)
@@ -150,8 +152,8 @@ object FallAlertApiClient {
     }
 
     private suspend fun resolveCurrentLocation(context: Context): Location? {
-        // 1. Check fresh location already captured by our foreground service (within 60s)
-        val serviceLocation = LinkliveSessionService.lastLocation.value
+        // 1. Check fresh location already captured by our dedicated location service (within 60s)
+        val serviceLocation = LocationTrackingService.lastLocation.value
         val now = System.currentTimeMillis()
         if (serviceLocation != null && (now - serviceLocation.time) <= 60_000L) {
             return serviceLocation
